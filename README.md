@@ -38,7 +38,7 @@ GitHub 安装的插件不会自动跟随 `main` 更新。发布新 tag 后：
 
 ```json
 {
-  "url": "https://brian-agent.com:9443",
+  "url": "https://relay.example.com:9443",
   "bootstrapToken": "从 relay 服务器的 /opt/dsh-device-relay/bootstrap-token 读取"
 }
 ```
@@ -48,7 +48,7 @@ GitHub 安装的插件不会自动跟随 `main` 更新。发布新 tag 后：
 - 用 `data/device.json` 生成的独立 deviceId 注册；
 - 把设备 token 写入 `data/relay-token.json`；
 - 把 Ed25519 身份写入 `data/relay-identity.json`；
-- 连接 `wss://brian-agent.com:9443/peer`，同步设备在线状态。
+- 连接 `wss://relay.example.com:9443/peer`，同步设备在线状态。
 
 页面标题旁显示版本、中继状态；底部「诊断信息」显示 `data` 目录、`relay.json` 路径与是否存在、错误原文。
 

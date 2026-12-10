@@ -18,7 +18,7 @@
 
 ```json
 {
-  "url": "https://brian-agent.com:9443",
+  "url": "https://relay.example.com:9443",
   "bootstrapToken": "从 relay 的 bootstrap-token 文件读取"
 }
 ```

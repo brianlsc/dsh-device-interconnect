@@ -1,4 +1,4 @@
 {
-  "url": "https://brian-agent.com:9443",
+  "url": "https://relay.example.com:9443",
   "bootstrapToken": "paste-the-relay-bootstrap-token-here"
 }
