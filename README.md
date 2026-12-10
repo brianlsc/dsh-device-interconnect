@@ -1,0 +1,83 @@
+# 设备互联（DSH 插件）
+
+左侧栏「设备互联」入口：本机设备码、已连接设备列表，通过 relay 同步同账号设备状态。
+
+当前版本：`0.2.0`。完整诊断（版本、data 目录、relay.json 路径、中继错误）直接显示在页面上。
+
+## 从 GitHub 安装
+
+DSH → **插件** → **添加插件**，输入仓库地址：
+
+```text
+https://github.com/brianlsc/dsh-device-interconnect
+```
+
+或者指定 tag：
+
+```text
+https://github.com/brianlsc/dsh-device-interconnect#v0.2.0
+```
+
+安装后完全退出 DSH 再打开（Host 侧代码需要重新加载）。
+
+也可以下载仓库 zip，解压到固定目录，在「添加插件」里粘贴包含 `package.json` 的目录绝对路径。本地安装会链接目录，移动或删除后插件会失效。
+
+## 更新
+
+GitHub 安装的插件不会自动跟随 `main` 更新。发布新 tag 后：
+
+1. 在插件页卸载旧版本；
+2. 用新 tag 的仓库地址重新安装；
+3. 完全退出 DSH 再打开。
+
+如果本地 clone 开发，则 `git pull`、`pnpm install --frozen-lockfile`、`pnpm build` 后重启 DSH。
+
+## 配置 relay
+
+每台设备在插件的 `data/relay.json` 写入：
+
+```json
+{
+  "url": "https://brian-agent.com:9443",
+  "bootstrapToken": "从 relay 服务器的 /opt/dsh-device-relay/bootstrap-token 读取"
+}
+```
+
+然后完全退出 DSH 再打开。插件会：
+
+- 用 `data/device.json` 生成的独立 deviceId 注册；
+- 把设备 token 写入 `data/relay-token.json`；
+- 把 Ed25519 身份写入 `data/relay-identity.json`；
+- 连接 `wss://brian-agent.com:9443/peer`，同步设备在线状态。
+
+页面标题旁显示版本、中继状态；底部「诊断信息」显示 `data` 目录、`relay.json` 路径与是否存在、错误原文。
+
+## 本地示例数据
+
+`data/devices.json` 默认是空列表。未配置中继时，页面显示本地模式提示；想验证本地列表，可以把 `data/devices.example.json` 的内容复制到 `data/devices.json`。
+
+## 不要提交或复制到另一台设备
+
+- `data/device.json`（每台设备必须有独立 deviceId）
+- `data/relay.json`（含 bootstrap token）
+- `data/relay-token.json`
+- `data/relay-identity.json`
+
+这些文件已写入 `.gitignore`。
+
+## 开发
+
+```bash
+pnpm install --frozen-lockfile
+pnpm typecheck
+pnpm build
+```
+
+`lib/` 是构建产物，仓库里会提交，便于直接从 Git 安装。
+
+## 已知限制
+
+- relay 目前只做设备注册、目录和 presence；文件/会话能力还没接。
+- 没有 E2E 握手；`/peer` 是 token 认证 + TLS。
+- 页面只读，不写入设备数据。
+- 目标 DSH `0.2.2-rc.5`（同版本最稳）。

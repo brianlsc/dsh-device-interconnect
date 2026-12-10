@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Device interconnect",
+    "description": "A sidebar entry that opens this device's code and the list of connected devices. This phase reads only local data; pairing and sync come next.",
+    "detail": "docs/DETAIL.md"
+  }
+}

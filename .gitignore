@@ -1,0 +1,7 @@
+node_modules/
+data/device.json
+data/relay.json
+data/relay-token.json
+data/relay-identity.json
+.deploy-key*
+.ssh-known-hosts

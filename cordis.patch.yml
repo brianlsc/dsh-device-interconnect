@@ -1,0 +1,3 @@
+- insert:
+    - id: device-interconnect
+      name: '@local/dsh-device-interconnect'
