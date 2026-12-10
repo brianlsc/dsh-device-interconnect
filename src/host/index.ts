@@ -13,8 +13,8 @@
  */
 import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { readFile, mkdir, rename, writeFile } from 'node:fs/promises'
-import { hostname, userInfo } from 'node:os'
+import { chmod, copyFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { homedir, hostname, userInfo } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
@@ -34,16 +34,24 @@ const UPDATE_PATH = '/api/device-interconnect/update'
 const UPDATE_REPO = 'brianlsc/dsh-device-interconnect'
 
 /** Plugin version shown in the page diagnostics. */
-const PLUGIN_VERSION = '0.3.0'
+const PLUGIN_VERSION = '0.3.1'
 
 /** Package root, so local data stays next to the plugin the user edits. */
 const packageRoot = fileURLToPath(new URL('../', import.meta.url))
 
-/** Directory holding the persisted identity and the editable device list. */
-const dataDir = join(packageRoot, 'data')
+/** Package data: fixtures and the template relay config. */
+const packageDataDir = join(packageRoot, 'data')
 
-/** User-editable relay configuration file. */
-const RELAY_FILE = join(dataDir, 'relay.json')
+/**
+ * Per-user state: device identity, relay config and credentials. It lives
+ * outside the plugin package so uninstall/reinstall keeps the same device.
+ */
+const stateDir = process.env.DSH_DEVICE_INTERCONNECT_DIR
+  ?? join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'device-interconnect')
+const deviceFile = join(stateDir, 'device.json')
+const relayFile = join(stateDir, 'relay.json')
+const tokenFile = join(stateDir, 'relay-token.json')
+const identityFile = join(stateDir, 'relay-identity.json')
 
 /** Persisted identity of this installation, keyed by a stable device id. */
 interface DeviceIdentity {
@@ -104,6 +112,7 @@ interface RelayStatus {
 interface Diagnostics {
   readonly version: string
   readonly dataDir: string
+  readonly stateDir: string
   readonly relayFile: string
   readonly relayFileExists: boolean
   readonly source: 'relay' | 'local'
@@ -199,6 +208,27 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
+/** One-time migration from the old package-local data directory. */
+let migrationTask: Promise<void> | undefined
+
+/**
+ * Copy identity/relay files from the package's data directory into the stable
+ * per-user state directory, once. An existing stable file always wins.
+ */
+function migrateLegacyState(): Promise<void> {
+  migrationTask ??= (async () => {
+    await mkdir(stateDir, { recursive: true })
+    for (const name of ['device.json', 'relay.json', 'relay-token.json', 'relay-identity.json']) {
+      const target = join(stateDir, name)
+      const legacy = join(packageDataDir, name)
+      if (existsSync(target) || !existsSync(legacy)) continue
+      await copyFile(legacy, target)
+      await chmod(target, 0o600)
+    }
+  })()
+  return migrationTask
+}
+
 /** One shared identity read: concurrent first requests must not mint two ids. */
 let identityTask: Promise<DeviceIdentity> | undefined
 
@@ -210,8 +240,8 @@ let identityTask: Promise<DeviceIdentity> | undefined
  */
 function identity(): Promise<DeviceIdentity> {
   identityTask ??= (async () => {
-    const file = join(dataDir, 'device.json')
-    const stored = await readJson(file)
+    await migrateLegacyState()
+    const stored = await readJson(deviceFile)
     const record = isRecord(stored) ? stored : {}
     const id = typeof record.deviceId === 'string' && record.deviceId.length > 0 ? record.deviceId : randomUUID()
     const name = typeof record.name === 'string' && record.name.length > 0 ? record.name : defaultDeviceName()
@@ -219,7 +249,7 @@ function identity(): Promise<DeviceIdentity> {
     const platform = platformLabel()
     const next = { deviceId: id, name, code, platform }
     const changed = record.deviceId !== id || record.name !== name || record.code !== code
-    if (changed) await writeJson(file, next)
+    if (changed) await writeJson(deviceFile, next)
     return { id, name, platform, code }
   })()
   return identityTask
@@ -250,7 +280,7 @@ function toPeerDevice(value: unknown): PeerDevice | undefined {
  * @returns the devices to show.
  */
 async function readDevices(): Promise<readonly PeerDevice[]> {
-  const stored = await readJson(join(dataDir, 'devices.json'))
+  const stored = await readJson(join(packageDataDir, 'devices.json'))
   if (stored === undefined) return []
   const list = Array.isArray(stored) ? stored : isRecord(stored) ? stored.devices : undefined
   if (!Array.isArray(list)) {
@@ -264,30 +294,30 @@ async function readDevices(): Promise<readonly PeerDevice[]> {
 
 /** Read the optional relay configuration. */
 async function readRelayConfig(): Promise<RelayConfig | undefined> {
-  const raw = await readJson(join(dataDir, 'relay.json'))
+  const raw = await readJson(relayFile)
   if (raw === undefined) return undefined
   if (!isRecord(raw) || typeof raw.url !== 'string' || typeof raw.bootstrapToken !== 'string') {
-    throw new Error('data/relay.json must contain "url" and "bootstrapToken"')
+    throw new Error('relay.json must contain "url" and "bootstrapToken"')
   }
   const url = raw.url.replace(/\/+$/, '')
   let parsed: URL
   try {
     parsed = new URL(url)
   } catch {
-    throw new Error('data/relay.json "url" is not a valid URL')
+    throw new Error('relay.json "url" is not a valid URL')
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw new Error('data/relay.json "url" must use http or https')
+    throw new Error('relay.json "url" must use http or https')
   }
   if (raw.bootstrapToken.length < 16) {
-    throw new Error('data/relay.json "bootstrapToken" is too short')
+    throw new Error('relay.json "bootstrapToken" is too short')
   }
   return { url, bootstrapToken: raw.bootstrapToken }
 }
 
 /** Read the persisted device token, if it belongs to the current relay URL. */
 async function readRelayToken(): Promise<StoredRelayToken | undefined> {
-  const raw = await readJson(join(dataDir, 'relay-token.json'))
+  const raw = await readJson(tokenFile)
   if (!isRecord(raw)) return undefined
   const { url, deviceId, token } = raw
   if (typeof url !== 'string' || typeof deviceId !== 'string' || typeof token !== 'string') return undefined
@@ -299,7 +329,7 @@ async function readRelayToken(): Promise<StoredRelayToken | undefined> {
  * stored for the future E2E handshake; the relay only sees the public key.
  */
 async function ensureRelayIdentity(): Promise<RelayIdentity> {
-  const file = join(dataDir, 'relay-identity.json')
+  const file = identityFile
   const stored = await readJson(file)
   if (isRecord(stored)
     && typeof stored.publicKey === 'string'
@@ -399,6 +429,7 @@ class RelayClient {
   private async bootstrap(): Promise<void> {
     if (this.disposed) return
     try {
+      await migrateLegacyState()
       const config = await readRelayConfig()
       if (config === undefined) {
         this.status = OFFLINE_STATUS
@@ -467,7 +498,7 @@ class RelayClient {
       throw new Error('relay register returned no device token')
     }
     this.token = body.token
-    await writeSecretJson(join(dataDir, 'relay-token.json'), {
+    await writeSecretJson(tokenFile, {
       url: this.config.url,
       deviceId: this.identity.id,
       token: body.token,
@@ -747,9 +778,10 @@ async function readState(): Promise<StatePayload> {
     relay: relayClient?.getStatus() ?? OFFLINE_STATUS,
     diagnostics: {
       version: PLUGIN_VERSION,
-      dataDir,
-      relayFile: RELAY_FILE,
-      relayFileExists: existsSync(RELAY_FILE),
+      dataDir: packageDataDir,
+      stateDir,
+      relayFile,
+      relayFileExists: existsSync(relayFile),
       source: relayDevices === undefined ? 'local' : 'relay',
       packageRoot,
     },

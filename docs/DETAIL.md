@@ -12,9 +12,13 @@
 
 在插件目录的 `data/devices.json` 中写设备列表，点「刷新」重新读取。文件不存在时显示空状态。
 
-### 2. 中继（已配置 `data/relay.json`）
+### 2. 中继（已配置状态目录的 `relay.json`）
 
-创建 `data/relay.json`：
+在状态目录创建 `relay.json`：
+
+- macOS / Linux：`~/.dsh/device-interconnect/relay.json`
+- Windows：`C:\Users\<用户名>\.dsh\device-interconnect\relay.json`
+
 
 ```json
 {
@@ -26,13 +30,13 @@
 然后重启 Harness 或重新加载插件。Host 会：
 
 1. 用 `device.json` 的 deviceId 和中继注册，拿到设备 token；
-2. 把设备 token 写到 `data/relay-token.json`，把 Ed25519 身份写到 `data/relay-identity.json`；
+2. 把设备 token 写到状态目录的 `relay-token.json`，把 Ed25519 身份写到 `relay-identity.json`；
 3. 保持 `wss://…/peer` 连接，接收 presence；
 4. 从 `/api/v1/devices` 读取同账号设备，刷新页面时显示。
 
-页面标题旁会显示「中继已连接 / 中继未连接」。配置中继后，`data/devices.json` 不再参与显示。
+页面标题旁会显示版本和中继状态；底部诊断信息显示状态目录和 `relay.json` 路径。配置中继后，插件包里的 `data/devices.json` 不再参与显示。
 
-`data/relay.json`、`data/relay-token.json`、`data/relay-identity.json` 含敏感信息，不要提交或打包。
+状态目录里的 `relay.json`、`relay-token.json`、`relay-identity.json`、`device.json` 含身份或密钥，不要提交或打包。0.3.1 起旧版插件 `data` 目录会自动迁移到状态目录。
 
 ## 已知限制
 

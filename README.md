@@ -2,7 +2,7 @@
 
 左侧栏「设备互联」入口：本机设备码、已连接设备列表，通过 relay 同步同账号设备状态。
 
-当前版本：`0.3.0`。完整诊断（版本、data 目录、relay.json 路径、中继错误）直接显示在页面上。
+当前版本：`0.3.1`。完整诊断（版本、data 目录、relay.json 路径、中继错误）直接显示在页面上。
 
 ## 从 GitHub 安装
 
@@ -43,7 +43,11 @@ GitHub 安装的插件不会自动跟随 `main` 更新。发布新 tag 后：
 
 ## 配置 relay
 
-每台设备在插件的 `data/relay.json` 写入：
+每台设备在**用户状态目录**创建 `relay.json`：
+
+- macOS / Linux：`~/.dsh/device-interconnect/relay.json`
+- Windows：`C:\Users\<用户名>\.dsh\device-interconnect\relay.json`
+
 
 ```json
 {
@@ -54,25 +58,27 @@ GitHub 安装的插件不会自动跟随 `main` 更新。发布新 tag 后：
 
 然后完全退出 DSH 再打开。插件会：
 
-- 用 `data/device.json` 生成的独立 deviceId 注册；
-- 把设备 token 写入 `data/relay-token.json`；
-- 把 Ed25519 身份写入 `data/relay-identity.json`；
+- 用状态目录的 `device.json` 生成的独立 deviceId 注册；
+- 把设备 token 写入状态目录的 `relay-token.json`；
+- 把 Ed25519 身份写入状态目录的 `relay-identity.json`；
 - 连接 `wss://relay.example.com:9443/peer`，同步设备在线状态。
 
-页面标题旁显示版本、中继状态；底部「诊断信息」显示 `data` 目录、`relay.json` 路径与是否存在、错误原文。
+页面标题旁显示版本、中继状态；底部「诊断信息」显示状态目录、`relay.json` 路径与是否存在、错误原文。
 
 ## 本地示例数据
 
 `data/devices.json` 默认是空列表。未配置中继时，页面显示本地模式提示；想验证本地列表，可以把 `data/devices.example.json` 的内容复制到 `data/devices.json`。
 
+状态目录从 0.3.1 起使用，旧版插件 `data` 目录里的 `device.json`、`relay.json`、`relay-token.json`、`relay-identity.json` 会在首次启动时自动迁移。迁移后卸载重装插件不会丢 deviceId，也不会多出离线设备。
+
 ## 不要提交或复制到另一台设备
 
-- `data/device.json`（每台设备必须有独立 deviceId）
-- `data/relay.json`（含 bootstrap token）
-- `data/relay-token.json`
-- `data/relay-identity.json`
+- `~/.dsh/device-interconnect/device.json`（每台设备必须有独立 deviceId）
+- `~/.dsh/device-interconnect/relay.json`（含 bootstrap token）
+- `~/.dsh/device-interconnect/relay-token.json`
+- `~/.dsh/device-interconnect/relay-identity.json`
 
-这些文件已写入 `.gitignore`。
+插件包里的 `data/` 只放 fixtures 和 `relay.example.json`，不放真实身份或密钥。
 
 ## 开发
 

@@ -27,7 +27,7 @@ const STATE_PATH = '/api/device-interconnect/state'
 const UPDATE_PATH = '/api/device-interconnect/update'
 
 /** Client build version shown next to the title. */
-const PLUGIN_VERSION = '0.3.0'
+const PLUGIN_VERSION = '0.3.1'
 
 const zh = {
   panel: '设备互联',
@@ -59,7 +59,8 @@ const zh = {
   diagSource: '数据来源',
   diagSourceRelay: '中继',
   diagSourceLocal: '本地 fixtures',
-  diagDataDir: 'data 目录',
+  diagDataDir: 'fixtures 目录',
+  diagStateDir: '状态目录',
   diagRelayFile: 'relay.json',
   diagExists: '存在',
   diagMissing: '不存在',
@@ -106,7 +107,8 @@ const en: Record<keyof typeof zh, string> = {
   diagSource: 'Data source',
   diagSourceRelay: 'Relay',
   diagSourceLocal: 'Local fixtures',
-  diagDataDir: 'data directory',
+  diagDataDir: 'Fixtures directory',
+  diagStateDir: 'State directory',
   diagRelayFile: 'relay.json',
   diagExists: 'present',
   diagMissing: 'missing',
@@ -161,6 +163,7 @@ interface RelayStatus {
 interface Diagnostics {
   readonly version: string
   readonly dataDir: string
+  readonly stateDir: string
   readonly relayFile: string
   readonly relayFileExists: boolean
   readonly source: 'relay' | 'local'
@@ -239,6 +242,7 @@ function toDeviceState(value: unknown): DeviceState | undefined {
     ? {
       version: typeof rawDiagnostics.version === 'string' ? rawDiagnostics.version : PLUGIN_VERSION,
       dataDir: typeof rawDiagnostics.dataDir === 'string' ? rawDiagnostics.dataDir : '',
+      stateDir: typeof rawDiagnostics.stateDir === 'string' ? rawDiagnostics.stateDir : '',
       relayFile: typeof rawDiagnostics.relayFile === 'string' ? rawDiagnostics.relayFile : '',
       relayFileExists: rawDiagnostics.relayFileExists === true,
       source: rawDiagnostics.source === 'relay' ? 'relay' : 'local',
@@ -927,6 +931,8 @@ export function DeviceInterconnectPage({ t }: DeviceInterconnectPageProps): Reac
                 <code>{data.diagnostics.version}</code>
                 <span>{t('diagSource')}</span>
                 <code>{data.diagnostics.source === 'relay' ? t('diagSourceRelay') : t('diagSourceLocal')}</code>
+                <span>{t('diagStateDir')}</span>
+                <code>{data.diagnostics.stateDir || '-'}</code>
                 <span>{t('diagDataDir')}</span>
                 <code>{data.diagnostics.dataDir || '-'}</code>
                 <span>{t('diagRelayFile')}</span>

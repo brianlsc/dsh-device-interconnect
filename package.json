@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-device-interconnect",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "type": "module",
   "description": "左侧栏「设备互联」入口：本机设备码与已连接设备列表",
