@@ -27,7 +27,7 @@ const STATE_PATH = '/api/device-interconnect/state'
 const UPDATE_PATH = '/api/device-interconnect/update'
 
 /** Client build version shown next to the title. */
-const PLUGIN_VERSION = '0.3.1'
+const PLUGIN_VERSION = '0.3.2'
 
 const zh = {
   panel: '设备互联',

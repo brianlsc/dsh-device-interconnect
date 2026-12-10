@@ -2,11 +2,21 @@
 
 左侧栏「设备互联」入口：本机设备码、已连接设备列表，通过 relay 同步同账号设备状态。
 
-当前版本：`0.3.1`。完整诊断（版本、data 目录、relay.json 路径、中继错误）直接显示在页面上。
+当前版本：`0.3.2`。完整诊断（版本、状态目录、relay.json 路径、中继错误）直接显示在页面上。
 
-## 从 GitHub 安装
+## 从 npm 安装（推荐）
 
-DSH → **插件** → **添加插件**，输入仓库地址：
+DSH → **插件** → **添加插件**，输入包名：
+
+```text
+@brianlsc/dsh-device-interconnect
+```
+
+安装后完全退出 DSH 再打开。以后新版本发布到 npm，插件页会直接显示「更新」按钮，由 DSH 自动卸载旧版并安装新版。
+
+## 从 GitHub / ZIP 安装（备用）
+
+如果 npm 不可用，可以输入仓库地址：
 
 ```text
 https://github.com/brianlsc/dsh-device-interconnect
@@ -15,29 +25,22 @@ https://github.com/brianlsc/dsh-device-interconnect
 指定版本可以从 Releases 下载 zip；如果安装器支持 pnpm Git spec，也可以用：
 
 ```text
-github:brianlsc/dsh-device-interconnect#v0.2.0
+github:brianlsc/dsh-device-interconnect#v0.3.2
 ```
-
-安装后完全退出 DSH 再打开（Host 侧代码需要重新加载）。
 
 也可以下载仓库 zip，解压到固定目录，在「添加插件」里粘贴包含 `package.json` 的目录绝对路径。本地安装会链接目录，移动或删除后插件会失效。
 
-## 检查更新
-
-页面右上角有「检查更新」按钮。点击后 Host 会读取 GitHub 最新 Release：
-
-- 与当前版本一致：显示「已是最新版本」；
-- 有更新的 Release：显示「发现新版本 vX」，可以打开 GitHub 发布页，或取消。
-
-GitHub 安装不会自动安装新版本；确认后仍需要在 DSH 插件页卸载旧版、安装新 tag。以后如果发布到 npm，插件管理器会直接显示一键更新。
-
 ## 更新
 
-GitHub 安装的插件不会自动跟随 `main` 更新。发布新 tag 后：
+**npm 安装**：插件页出现「更新」按钮时直接点击，DSH 会完成卸载旧版、安装新版。更新后重启 DSH。
+
+**GitHub / ZIP 安装**：不会自动跟随 `main`。发布新 tag 后：
 
 1. 在插件页卸载旧版本；
 2. 用新 tag 的仓库地址重新安装；
 3. 完全退出 DSH 再打开。
+
+页面右上角的「检查更新」按钮会读取 GitHub 最新 Release，显示「已是最新版本」或「发现新版本」；它主要负责提示，不替代 npm 的一键更新。
 
 如果本地 clone 开发，则 `git pull`、`pnpm install --frozen-lockfile`、`pnpm build` 后重启 DSH。
 

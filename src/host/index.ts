@@ -34,7 +34,7 @@ const UPDATE_PATH = '/api/device-interconnect/update'
 const UPDATE_REPO = 'brianlsc/dsh-device-interconnect'
 
 /** Plugin version shown in the page diagnostics. */
-const PLUGIN_VERSION = '0.3.1'
+const PLUGIN_VERSION = '0.3.2'
 
 /** Package root, so local data stays next to the plugin the user edits. */
 const packageRoot = fileURLToPath(new URL('../', import.meta.url))

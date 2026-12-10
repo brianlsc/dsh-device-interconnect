@@ -1,7 +1,6 @@
 {
-  "name": "@local/dsh-device-interconnect",
-  "version": "0.3.1",
-  "private": true,
+  "name": "@brianlsc/dsh-device-interconnect",
+  "version": "0.3.2",
   "type": "module",
   "description": "左侧栏「设备互联」入口：本机设备码与已连接设备列表",
   "exports": {
@@ -56,5 +55,17 @@
     "@types/react": "^18.3.12",
     "esbuild": "^0.24.0",
     "typescript": "^5.6.3"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/brianlsc/dsh-device-interconnect.git"
+  },
+  "homepage": "https://github.com/brianlsc/dsh-device-interconnect#readme",
+  "bugs": {
+    "url": "https://github.com/brianlsc/dsh-device-interconnect/issues"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }
