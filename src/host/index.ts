@@ -27,8 +27,14 @@ export const inject = ['webServer', 'connection']
 /** Route the client reads the snapshot from. */
 const STATE_PATH = '/api/device-interconnect/state'
 
+/** Route the page asks for the latest GitHub release. */
+const UPDATE_PATH = '/api/device-interconnect/update'
+
+/** Public repository checked for updates. */
+const UPDATE_REPO = 'brianlsc/dsh-device-interconnect'
+
 /** Plugin version shown in the page diagnostics. */
-const PLUGIN_VERSION = '0.2.0'
+const PLUGIN_VERSION = '0.3.0'
 
 /** Package root, so local data stays next to the plugin the user edits. */
 const packageRoot = fileURLToPath(new URL('../', import.meta.url))
@@ -629,6 +635,104 @@ class RelayClient {
 /** The live relay client, if the plugin activated with one. */
 let relayClient: RelayClient | undefined
 
+/** Latest-release answer for the page's check-update button. */
+interface UpdateInfo {
+  readonly current: string
+  readonly latest: string | null
+  readonly available: boolean
+  readonly url: string | null
+  readonly publishedAt: string | null
+  readonly checkedAt: string
+  readonly error: string | null
+}
+
+/** One-minute cache so repeated clicks do not exhaust the anonymous GitHub quota. */
+let updateCache: { readonly at: number; readonly value: UpdateInfo } | undefined
+
+/** Numeric major.minor.patch of a tag, ignoring a leading v and prerelease suffix. */
+function versionParts(value: string): readonly [number, number, number] {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec(value)
+  if (match === null) return [0, 0, 0]
+  return [Number(match[1]), Number(match[2]), Number(match[3])]
+}
+
+/** Whether `latest` is strictly newer than `current`. */
+function isNewerVersion(latest: string, current: string): boolean {
+  const left = versionParts(latest)
+  const right = versionParts(current)
+  for (let index = 0; index < 3; index += 1) {
+    const a = left[index] ?? 0
+    const b = right[index] ?? 0
+    if (a !== b) return a > b
+  }
+  return false
+}
+
+/**
+ * Read the latest public release. Anonymous GitHub API access is rate limited,
+ * so a successful answer is cached briefly; failures are returned to the page
+ * instead of thrown, because the rest of the device page must keep working.
+ */
+async function checkUpdate(): Promise<UpdateInfo> {
+  const now = Date.now()
+  if (updateCache !== undefined && now - updateCache.at < 60_000) return updateCache.value
+  const checkedAt = new Date(now).toISOString()
+  const headers = {
+    accept: 'application/vnd.github+json',
+    'user-agent': 'dsh-device-interconnect',
+  }
+  try {
+    let response = await fetch(`https://api.github.com/repos/${UPDATE_REPO}/releases/latest`, {
+      headers,
+      signal: AbortSignal.timeout(10_000),
+    })
+    let tag: string | undefined
+    let url: string | undefined
+    let publishedAt: string | null = null
+    if (response.ok) {
+      const body = await response.json() as unknown
+      if (isRecord(body)) {
+        tag = typeof body.tag_name === 'string' ? body.tag_name : undefined
+        url = typeof body.html_url === 'string' ? body.html_url : undefined
+        publishedAt = typeof body.published_at === 'string' ? body.published_at : null
+      }
+    } else if (response.status === 404) {
+      response = await fetch(`https://api.github.com/repos/${UPDATE_REPO}/tags?per_page=1`, {
+        headers,
+        signal: AbortSignal.timeout(10_000),
+      })
+      if (response.ok) {
+        const body = await response.json() as unknown
+        const first = Array.isArray(body) ? body[0] : undefined
+        if (isRecord(first) && typeof first.name === 'string') tag = first.name
+      }
+    }
+    if (tag === undefined) throw new Error(`GitHub update check failed: HTTP ${response.status}`)
+    const latest = tag.replace(/^v/, '')
+    const value: UpdateInfo = {
+      current: PLUGIN_VERSION,
+      latest,
+      available: isNewerVersion(latest, PLUGIN_VERSION),
+      url: url ?? `https://github.com/${UPDATE_REPO}/releases/tag/${tag}`,
+      publishedAt,
+      checkedAt,
+      error: null,
+    }
+    updateCache = { at: now, value }
+    return value
+  } catch (error) {
+    return {
+      current: PLUGIN_VERSION,
+      latest: null,
+      available: false,
+      url: `https://github.com/${UPDATE_REPO}/releases`,
+      publishedAt: null,
+      checkedAt,
+      error: errorText(error),
+    }
+  }
+}
+
 /**
  * Read one snapshot for the page. The device list is re-read on every call so
  * the page's refresh button observes edits without restarting the Host.
@@ -668,6 +772,29 @@ export function apply(ctx: Context): void {
       if (relayClient === client) relayClient = undefined
     }
   }, 'device-interconnect: relay client')
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: UPDATE_PATH,
+    handler: async (req, res) => {
+      const rejection = ctx.connection.requestRejection(req)
+      if (rejection !== undefined) {
+        res.statusCode = rejection
+        res.end()
+        return
+      }
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.setHeader('allow', 'GET, HEAD')
+        res.statusCode = 405
+        res.end()
+        return
+      }
+      const body = JSON.stringify(await checkUpdate())
+      res.setHeader('content-type', 'application/json; charset=utf-8')
+      res.setHeader('cache-control', 'no-store')
+      res.end(req.method === 'HEAD' ? undefined : body)
+    },
+  }), 'device-interconnect: GET /api/device-interconnect/update')
 
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',

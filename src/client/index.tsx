@@ -23,8 +23,11 @@ const PANEL_ID = 'device-interconnect' as MainPanelId
 /** Authenticated Host route that serves the snapshot. */
 const STATE_PATH = '/api/device-interconnect/state'
 
+/** Host route that checks the public GitHub release. */
+const UPDATE_PATH = '/api/device-interconnect/update'
+
 /** Client build version shown next to the title. */
-const PLUGIN_VERSION = '0.2.0'
+const PLUGIN_VERSION = '0.3.0'
 
 const zh = {
   panel: '设备互联',
@@ -63,6 +66,14 @@ const zh = {
   diagRelayStatus: '中继状态',
   diagLastSync: '最后同步',
   hostOldNote: 'Host 没有返回诊断信息，插件 Host 可能仍是旧版本。',
+  checkUpdate: '检查更新',
+  checkingUpdate: '检查中…',
+  updateLatest: '已是最新版本',
+  updateAvailable: '发现新版本',
+  updateOpen: '打开发布页',
+  updateCancel: '取消',
+  updateFailed: '检查更新失败',
+  updateHint: 'GitHub 安装需要下载后重新安装，重启 DSH 生效。',
 }
 
 const en: Record<keyof typeof zh, string> = {
@@ -102,6 +113,14 @@ const en: Record<keyof typeof zh, string> = {
   diagRelayStatus: 'Relay status',
   diagLastSync: 'Last sync',
   hostOldNote: 'The Host returned no diagnostics; its plugin code may be older.',
+  checkUpdate: 'Check for updates',
+  checkingUpdate: 'Checking…',
+  updateLatest: 'Up to date',
+  updateAvailable: 'New version',
+  updateOpen: 'Open release',
+  updateCancel: 'Cancel',
+  updateFailed: 'Update check failed',
+  updateHint: 'GitHub installs need a manual reinstall and a DSH restart.',
 }
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
@@ -145,6 +164,17 @@ interface Diagnostics {
   readonly relayFile: string
   readonly relayFileExists: boolean
   readonly source: 'relay' | 'local'
+}
+
+/** Latest-release answer from the Host. */
+interface UpdateInfo {
+  readonly current: string
+  readonly latest: string | null
+  readonly available: boolean
+  readonly url: string | null
+  readonly publishedAt: string | null
+  readonly checkedAt: string
+  readonly error: string | null
 }
 
 /** Snapshot the Host returns. */
@@ -219,6 +249,20 @@ function toDeviceState(value: unknown): DeviceState | undefined {
     devices,
     ...(relay === undefined ? {} : { relay }),
     ...(diagnostics === undefined ? {} : { diagnostics }),
+  }
+}
+
+/** Validate the Host update payload before rendering it. */
+function toUpdateInfo(value: unknown): UpdateInfo | undefined {
+  if (!isRecord(value) || typeof value.current !== 'string') return undefined
+  return {
+    current: value.current,
+    latest: typeof value.latest === 'string' ? value.latest : null,
+    available: value.available === true,
+    url: typeof value.url === 'string' ? value.url : null,
+    publishedAt: typeof value.publishedAt === 'string' ? value.publishedAt : null,
+    checkedAt: typeof value.checkedAt === 'string' ? value.checkedAt : '',
+    error: typeof value.error === 'string' ? value.error : null,
   }
 }
 
@@ -297,6 +341,12 @@ function Styles(): React.ReactElement {
         justify-content: space-between;
         gap: 16px;
       }
+      .di-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
       .di-headerLeading {
         display: flex;
         align-items: center;
@@ -338,6 +388,24 @@ function Styles(): React.ReactElement {
         color: var(--dsw-alias-label-secondary);
         background: var(--dsw-alias-bg-layer-1);
         font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+      .di-updateCard {
+        margin-top: 12px;
+        padding: 12px 14px;
+        border: 1px solid var(--dsw-alias-border-l1);
+        border-radius: 10px;
+        background: var(--dsw-alias-bg-layer-1);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        font-size: 13px;
+      }
+      .di-updateHint {
+        margin-top: 4px;
+        font-size: 12px;
+        color: var(--dsw-alias-label-secondary);
       }
       .di-errorDetail {
         margin-top: 12px;
@@ -635,6 +703,7 @@ export type DeviceInterconnectPageProps = PropsRuntime<'main'> & PropsLocale<'de
  */
 export function DeviceInterconnectPage({ t }: DeviceInterconnectPageProps): React.ReactElement {
   const [state, setState] = useState<LoadState>({ status: 'loading' })
+  const [update, setUpdate] = useState<{ status: 'idle' | 'checking' | 'done' | 'error'; info?: UpdateInfo }>({ status: 'idle' })
   const [copied, setCopied] = useState(false)
   const controller = useRef<AbortController | null>(null)
   const copyTimer = useRef<number | undefined>(undefined)
@@ -669,6 +738,23 @@ export function DeviceInterconnectPage({ t }: DeviceInterconnectPageProps): Reac
       if (copyTimer.current !== undefined) window.clearTimeout(copyTimer.current)
     }
   }, [load])
+
+  const runUpdateCheck = useCallback(async (): Promise<void> => {
+    setUpdate({ status: 'checking' })
+    try {
+      const response = await fetch(UPDATE_PATH, {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { accept: 'application/json' },
+      })
+      if (!response.ok) throw new Error(`update request failed: ${response.status}`)
+      const info = toUpdateInfo(await response.json() as unknown)
+      if (info === undefined) throw new Error('unexpected update payload')
+      setUpdate({ status: 'done', info })
+    } catch {
+      setUpdate({ status: 'error' })
+    }
+  }, [])
 
   const copyCode = useCallback(async (code: string): Promise<void> => {
     if (copyTimer.current !== undefined) window.clearTimeout(copyTimer.current)
@@ -709,11 +795,55 @@ export function DeviceInterconnectPage({ t }: DeviceInterconnectPageProps): Reac
             )}
             <span className="di-version">v{data?.diagnostics?.version ?? PLUGIN_VERSION}</span>
           </div>
-          <button type="button" className="di-refresh" onClick={() => { void load() }} disabled={busy}>
-            <RefreshGlyph />
-            {busy ? t('refreshing') : t('refresh')}
-          </button>
+          <div className="di-actions">
+            <button
+              type="button"
+              className="di-refresh"
+              onClick={() => { void runUpdateCheck() }}
+              disabled={update.status === 'checking'}
+            >
+              {update.status === 'checking' ? t('checkingUpdate') : t('checkUpdate')}
+            </button>
+            <button type="button" className="di-refresh" onClick={() => { void load() }} disabled={busy}>
+              <RefreshGlyph />
+              {busy ? t('refreshing') : t('refresh')}
+            </button>
+          </div>
         </header>
+
+        {update.status === 'done' && update.info ? (
+          update.info.error ? (
+            <div className="di-errorDetail" role="alert">
+              {t('updateFailed')}: {update.info.error}
+            </div>
+          ) : update.info.available ? (
+            <div className="di-updateCard">
+              <div>
+                <strong>{t('updateAvailable')} v{update.info.latest}</strong>
+                <div className="di-updateHint">{t('updateHint')}</div>
+              </div>
+              <div className="di-actions">
+                <a
+                  className="di-refresh"
+                  href={update.info.url ?? 'https://github.com'}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  {t('updateOpen')}
+                </a>
+                <button type="button" className="di-refresh" onClick={() => setUpdate({ status: 'idle' })}>
+                  {t('updateCancel')}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="di-note">{t('updateLatest')} v{update.info.current}</div>
+          )
+        ) : null}
+
+        {update.status === 'error' ? (
+          <div className="di-errorDetail" role="alert">{t('updateFailed')}</div>
+        ) : null}
 
         {data?.relay?.error ? (
           <div className="di-errorDetail" role="alert">
