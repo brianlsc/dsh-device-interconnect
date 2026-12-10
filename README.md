@@ -12,10 +12,10 @@ DSH → **插件** → **添加插件**，输入仓库地址：
 https://github.com/brianlsc/dsh-device-interconnect
 ```
 
-或者指定 tag：
+指定版本可以从 Releases 下载 zip；如果安装器支持 pnpm Git spec，也可以用：
 
 ```text
-https://github.com/brianlsc/dsh-device-interconnect#v0.2.0
+github:brianlsc/dsh-device-interconnect#v0.2.0
 ```
 
 安装后完全退出 DSH 再打开（Host 侧代码需要重新加载）。
