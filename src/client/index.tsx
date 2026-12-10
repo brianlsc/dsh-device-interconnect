@@ -26,8 +26,11 @@ const STATE_PATH = '/api/device-interconnect/state'
 /** Host route that checks the public GitHub release. */
 const UPDATE_PATH = '/api/device-interconnect/update'
 
+/** Host route for local Agent discovery and session summaries. */
+const AGENTS_PATH = '/api/device-interconnect/agents'
+
 /** Client build version shown next to the title. */
-const PLUGIN_VERSION = '0.3.2'
+const PLUGIN_VERSION = '0.4.0'
 
 const zh = {
   panel: '设备互联',
@@ -75,6 +78,15 @@ const zh = {
   updateCancel: '取消',
   updateFailed: '检查更新失败',
   updateHint: 'GitHub 安装需要下载后重新安装，重启 DSH 生效。',
+  agents: 'Agent 会话',
+  agentsLocal: '本机 · 只读',
+  agentsNext: '其他设备的会话索引在下一阶段。',
+  sessionsUnit: '个会话',
+  messagesUnit: '条消息',
+  unfiled: '未分组',
+  summaryOnly: '仅标题/摘要',
+  agentMissing: '未检测到',
+  agentsFailed: '读取 Agent 会话失败',
 }
 
 const en: Record<keyof typeof zh, string> = {
@@ -123,6 +135,15 @@ const en: Record<keyof typeof zh, string> = {
   updateCancel: 'Cancel',
   updateFailed: 'Update check failed',
   updateHint: 'GitHub installs need a manual reinstall and a DSH restart.',
+  agents: 'Agent sessions',
+  agentsLocal: 'This device · read-only',
+  agentsNext: 'Session indexes from other devices come next.',
+  sessionsUnit: 'sessions',
+  messagesUnit: 'messages',
+  unfiled: 'Ungrouped',
+  summaryOnly: 'Title/summary only',
+  agentMissing: 'Not detected',
+  agentsFailed: 'Could not read Agent sessions',
 }
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
@@ -178,6 +199,32 @@ interface UpdateInfo {
   readonly publishedAt: string | null
   readonly checkedAt: string
   readonly error: string | null
+}
+
+/** One Agent session summary returned by the Host. */
+interface AgentSessionSummary {
+  readonly id: string
+  readonly title: string
+  readonly workspace: string | null
+  readonly summary: string | null
+  readonly updatedAt: string | null
+  readonly messageCount: number
+}
+
+/** One detected Agent and its local session summaries. */
+interface AgentInfo {
+  readonly id: string
+  readonly name: string
+  readonly detected: boolean
+  readonly sessions: readonly AgentSessionSummary[]
+  readonly note: string | null
+  readonly source: string | null
+}
+
+/** Local Agent discovery payload. */
+interface AgentsPayload {
+  readonly agents: readonly AgentInfo[]
+  readonly scannedAt: string
 }
 
 /** Snapshot the Host returns. */
@@ -268,6 +315,50 @@ function toUpdateInfo(value: unknown): UpdateInfo | undefined {
     checkedAt: typeof value.checkedAt === 'string' ? value.checkedAt : '',
     error: typeof value.error === 'string' ? value.error : null,
   }
+}
+
+/** Validate the local Agent payload before rendering it. */
+function toAgentsPayload(value: unknown): AgentsPayload | undefined {
+  if (!isRecord(value) || !Array.isArray(value.agents)) return undefined
+  const agents: AgentInfo[] = []
+  for (const raw of value.agents) {
+    if (!isRecord(raw) || typeof raw.id !== 'string' || typeof raw.name !== 'string') continue
+    const sessions: AgentSessionSummary[] = []
+    if (Array.isArray(raw.sessions)) {
+      for (const item of raw.sessions) {
+        if (!isRecord(item) || typeof item.id !== 'string' || typeof item.title !== 'string') continue
+        sessions.push({
+          id: item.id,
+          title: item.title,
+          workspace: typeof item.workspace === 'string' ? item.workspace : null,
+          summary: typeof item.summary === 'string' ? item.summary : null,
+          updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : null,
+          messageCount: typeof item.messageCount === 'number' ? item.messageCount : 0,
+        })
+      }
+    }
+    agents.push({
+      id: raw.id,
+      name: raw.name,
+      detected: raw.detected === true,
+      sessions,
+      note: typeof raw.note === 'string' ? raw.note : null,
+      source: typeof raw.source === 'string' ? raw.source : null,
+    })
+  }
+  return { agents, scannedAt: typeof value.scannedAt === 'string' ? value.scannedAt : '' }
+}
+
+/** Group sessions by workspace while preserving the Host's order. */
+function groupSessions(sessions: readonly AgentSessionSummary[]): readonly [string, readonly AgentSessionSummary[]][] {
+  const groups = new Map<string, AgentSessionSummary[]>()
+  for (const session of sessions) {
+    const key = session.workspace ?? ''
+    const list = groups.get(key)
+    if (list === undefined) groups.set(key, [session])
+    else list.push(session)
+  }
+  return [...groups.entries()]
 }
 
 /** Two-digit zero padding. */
@@ -652,6 +743,98 @@ function Styles(): React.ReactElement {
         gap: 12px;
         flex-wrap: wrap;
       }
+      .di-agents {
+        margin-top: 28px;
+      }
+      .di-agentList {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        margin-top: 12px;
+      }
+      .di-agent {
+        padding: 12px 14px;
+        border: 1px solid var(--dsw-alias-border-l1);
+        border-radius: 10px;
+        background: var(--dsw-alias-bg-layer-1);
+      }
+      .di-agent[data-detected="false"] { opacity: 0.72; }
+      .di-agentHead {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      .di-agentName {
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--dsw-alias-label-primary);
+      }
+      .di-agentMeta {
+        font-size: 12px;
+        color: var(--dsw-alias-label-secondary);
+        white-space: nowrap;
+      }
+      .di-agentNote {
+        margin-top: 4px;
+        font-size: 12px;
+        line-height: 1.6;
+        color: var(--dsw-alias-label-secondary);
+      }
+      .di-sessionList {
+        margin-top: 10px;
+        max-height: 420px;
+        overflow: auto;
+        border-top: 1px solid var(--dsw-alias-border-l1);
+        padding-top: 8px;
+      }
+      .di-sessionGroup + .di-sessionGroup { margin-top: 10px; }
+      .di-sessionGroupTitle {
+        margin: 4px 0 6px;
+        font-size: 11px;
+        color: var(--dsw-alias-label-secondary);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .di-session {
+        padding: 8px 0;
+        border-top: 1px dashed var(--dsw-alias-border-l1);
+      }
+      .di-sessionTop {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      .di-sessionTitle {
+        font-size: 12px;
+        line-height: 1.6;
+        color: var(--dsw-alias-label-primary);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .di-sessionTime {
+        flex: none;
+        font-size: 11px;
+        color: var(--dsw-alias-label-secondary);
+      }
+      .di-sessionSummary {
+        margin-top: 3px;
+        font-size: 12px;
+        line-height: 1.6;
+        color: var(--dsw-alias-label-secondary);
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+      }
+      .di-sessionMeta {
+        margin-top: 3px;
+        font-size: 11px;
+        color: var(--dsw-alias-label-secondary);
+      }
       .di-footer {
         margin-top: 30px;
         padding-top: 14px;
@@ -708,6 +891,8 @@ export type DeviceInterconnectPageProps = PropsRuntime<'main'> & PropsLocale<'de
 export function DeviceInterconnectPage({ t }: DeviceInterconnectPageProps): React.ReactElement {
   const [state, setState] = useState<LoadState>({ status: 'loading' })
   const [update, setUpdate] = useState<{ status: 'idle' | 'checking' | 'done' | 'error'; info?: UpdateInfo }>({ status: 'idle' })
+  const [agents, setAgents] = useState<AgentsPayload | undefined>(undefined)
+  const [agentsError, setAgentsError] = useState(false)
   const [copied, setCopied] = useState(false)
   const controller = useRef<AbortController | null>(null)
   const copyTimer = useRef<number | undefined>(undefined)
@@ -735,13 +920,31 @@ export function DeviceInterconnectPage({ t }: DeviceInterconnectPageProps): Reac
     }
   }, [])
 
+  const loadAgents = useCallback(async (): Promise<void> => {
+    setAgentsError(false)
+    try {
+      const response = await fetch(AGENTS_PATH, {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { accept: 'application/json' },
+      })
+      if (!response.ok) throw new Error(`agents request failed: ${response.status}`)
+      const payload = toAgentsPayload(await response.json() as unknown)
+      if (payload === undefined) throw new Error('unexpected agents payload')
+      setAgents(payload)
+    } catch {
+      setAgentsError(true)
+    }
+  }, [])
+
   useEffect(() => {
     void load()
+    void loadAgents()
     return () => {
       controller.current?.abort()
       if (copyTimer.current !== undefined) window.clearTimeout(copyTimer.current)
     }
-  }, [load])
+  }, [load, loadAgents])
 
   const runUpdateCheck = useCallback(async (): Promise<void> => {
     setUpdate({ status: 'checking' })
@@ -808,7 +1011,7 @@ export function DeviceInterconnectPage({ t }: DeviceInterconnectPageProps): Reac
             >
               {update.status === 'checking' ? t('checkingUpdate') : t('checkUpdate')}
             </button>
-            <button type="button" className="di-refresh" onClick={() => { void load() }} disabled={busy}>
+            <button type="button" className="di-refresh" onClick={() => { void load(); void loadAgents() }} disabled={busy}>
               <RefreshGlyph />
               {busy ? t('refreshing') : t('refresh')}
             </button>
@@ -917,6 +1120,65 @@ export function DeviceInterconnectPage({ t }: DeviceInterconnectPageProps): Reac
                 ))}
               </div>
             )}
+          </section>
+        )}
+
+        {agentsError ? (
+          <div className="di-errorDetail" role="alert">{t('agentsFailed')}</div>
+        ) : null}
+
+        {agents === undefined ? null : (
+          <section className="di-section di-agents" aria-label={t('agents')}>
+            <div className="di-sectionHead">
+              <h2 className="di-sectionTitle">{t('agents')}</h2>
+              <span className="di-count">{agents.agents.filter((agent) => agent.detected).length}</span>
+            </div>
+            <div className="di-agentNote">{t('agentsLocal')} · {t('agentsNext')}</div>
+            <div className="di-agentList">
+              {agents.agents.map((agent) => (
+                <div className="di-agent" key={agent.id} data-detected={agent.detected ? 'true' : 'false'}>
+                  <div className="di-agentHead">
+                    <span className="di-agentName">{agent.name}</span>
+                    <span className="di-agentMeta">
+                      {agent.detected
+                        ? `${agent.sessions.length} ${t('sessionsUnit')}`
+                        : t('agentMissing')}
+                    </span>
+                  </div>
+                  {agent.note === null ? null : <div className="di-agentNote">{agent.note}</div>}
+                  {agent.sessions.length === 0 ? null : (
+                    <div className="di-sessionList">
+                      {groupSessions(agent.sessions).map(([workspace, sessions]) => (
+                        <div className="di-sessionGroup" key={`${agent.id}:${workspace}`}>
+                          <div className="di-sessionGroupTitle">
+                            {workspace === '' ? t('unfiled') : workspace}
+                          </div>
+                          {sessions.map((session) => {
+                            const seen = formatLastSeen(session.updatedAt)
+                            return (
+                              <div className="di-session" key={`${agent.id}:${session.id}`}>
+                                <div className="di-sessionTop">
+                                  <span className="di-sessionTitle">{session.title}</span>
+                                  <span className="di-sessionTime">{seen ?? ''}</span>
+                                </div>
+                                {session.summary === null ? null : (
+                                  <div className="di-sessionSummary">{session.summary}</div>
+                                )}
+                                <div className="di-sessionMeta">
+                                  {session.messageCount > 0
+                                    ? `${session.messageCount} ${t('messagesUnit')}`
+                                    : t('summaryOnly')}
+                                </div>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
           </section>
         )}
 

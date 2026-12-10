@@ -36,6 +36,10 @@
 
 页面标题旁会显示版本和中继状态；底部诊断信息显示状态目录和 `relay.json` 路径。配置中继后，插件包里的 `data/devices.json` 不再参与显示。
 
+## Agent 会话
+
+Host 本地发现 DeepSeek Harness、Kimi、WorkBuddy：DSH 解析压缩会话摘要，Kimi 读取本地标题，WorkBuddy 仅检测。摘要只在本机页面展示，不经过 relay。
+
 状态目录里的 `relay.json`、`relay-token.json`、`relay-identity.json`、`device.json` 含身份或密钥，不要提交或打包。0.3.1 起旧版插件 `data` 目录会自动迁移到状态目录。
 
 ## 已知限制

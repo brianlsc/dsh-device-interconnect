@@ -13,9 +13,10 @@
  */
 import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { chmod, copyFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, mkdir, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises'
 import { homedir, hostname, userInfo } from 'node:os'
-import { dirname, join } from 'node:path'
+import * as zlib from 'node:zlib'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
@@ -30,11 +31,14 @@ const STATE_PATH = '/api/device-interconnect/state'
 /** Route the page asks for the latest GitHub release. */
 const UPDATE_PATH = '/api/device-interconnect/update'
 
+/** Route the page asks for locally detected agents and session summaries. */
+const AGENTS_PATH = '/api/device-interconnect/agents'
+
 /** Public repository checked for updates. */
 const UPDATE_REPO = 'brianlsc/dsh-device-interconnect'
 
 /** Plugin version shown in the page diagnostics. */
-const PLUGIN_VERSION = '0.3.2'
+const PLUGIN_VERSION = '0.4.0'
 
 /** Package root, so local data stays next to the plugin the user edits. */
 const packageRoot = fileURLToPath(new URL('../', import.meta.url))
@@ -52,6 +56,40 @@ const deviceFile = join(stateDir, 'device.json')
 const relayFile = join(stateDir, 'relay.json')
 const tokenFile = join(stateDir, 'relay-token.json')
 const identityFile = join(stateDir, 'relay-identity.json')
+
+/** DSH session store, shared by the macOS and Windows installs. */
+const dshHome = process.env.DSH_HOME ?? join(homedir(), '.dsh')
+const dshSessionsRoot = join(dshHome, 'sessions')
+
+/** Known Kimi desktop metadata directories, newest layouts first. */
+const kimiDirs = [
+  join(homedir(), 'Library', 'Application Support', 'kimi-desktop', 'kimi-agent'),
+  join(homedir(), 'Library', 'Application Support', 'Kimi'),
+  join(homedir(), '.config', 'kimi-desktop', 'kimi-agent'),
+  ...(process.env.APPDATA === undefined ? [] : [
+    join(process.env.APPDATA, 'kimi-desktop', 'kimi-agent'),
+    join(process.env.APPDATA, 'Kimi'),
+  ]),
+  ...(process.env.LOCALAPPDATA === undefined ? [] : [
+    join(process.env.LOCALAPPDATA, 'kimi-desktop', 'kimi-agent'),
+    join(process.env.LOCALAPPDATA, 'Kimi'),
+  ]),
+]
+
+/** Known WorkBuddy data/application directories. */
+const workbuddyDirs = [
+  '/Applications/WorkBuddy.app',
+  join(homedir(), 'Library', 'Application Support', 'WorkBuddy'),
+  join(homedir(), 'Library', 'Application Support', 'com.tencent.workbuddy.mac'),
+  ...(process.env.APPDATA === undefined ? [] : [
+    join(process.env.APPDATA, 'WorkBuddy'),
+    join(process.env.APPDATA, 'com.tencent.workbuddy.mac'),
+  ]),
+  ...(process.env.LOCALAPPDATA === undefined ? [] : [
+    join(process.env.LOCALAPPDATA, 'WorkBuddy'),
+    join(process.env.LOCALAPPDATA, 'com.tencent.workbuddy.mac'),
+  ]),
+]
 
 /** Persisted identity of this installation, keyed by a stable device id. */
 interface DeviceIdentity {
@@ -133,6 +171,213 @@ const OFFLINE_STATUS: RelayStatus = {
   url: null,
   error: null,
   lastSync: null,
+}
+
+
+/** One locally indexed Agent session. Content stays on this device. */
+interface AgentSessionSummary {
+  readonly id: string
+  readonly title: string
+  readonly workspace: string | null
+  readonly summary: string | null
+  readonly updatedAt: string | null
+  readonly messageCount: number
+}
+
+/** One detected Agent and the sessions whose metadata can be read locally. */
+interface AgentInfo {
+  readonly id: 'dsh' | 'kimi' | 'workbuddy'
+  readonly name: string
+  readonly detected: boolean
+  readonly sessions: readonly AgentSessionSummary[]
+  readonly note: string | null
+  readonly source: string | null
+}
+
+/** Body of the local Agent discovery route. */
+interface AgentsPayload {
+  readonly agents: readonly AgentInfo[]
+  readonly scannedAt: string
+}
+
+let agentsCache: { readonly at: number; readonly value: AgentsPayload } | undefined
+
+/** Collapse whitespace so one summary never breaks the page layout. */
+function cleanText(value: string): string {
+  return value.replace(/\s+/g, ' ').trim()
+}
+
+/** Cut a long text without splitting a surrogate pair. */
+function truncateText(value: string, max: number): string {
+  const text = cleanText(value)
+  return text.length <= max ? text : `${text.slice(0, max - 1)}…`
+}
+
+/** Flatten a DSH message content value into readable text. */
+function messageText(value: unknown): string {
+  if (typeof value === 'string') return value
+  if (!Array.isArray(value)) return ''
+  return value.map((item) => {
+    if (typeof item === 'string') return item
+    if (isRecord(item) && typeof item.text === 'string') return item.text
+    if (isRecord(item) && typeof item.content === 'string') return item.content
+    return ''
+  }).join('\n')
+}
+
+/** Recursively list regular files, bounded by depth and swallowing permission errors. */
+async function listFiles(root: string, depth: number): Promise<string[]> {
+  if (depth < 0) return []
+  let entries
+  try {
+    entries = await readdir(root, { withFileTypes: true })
+  } catch {
+    return []
+  }
+  const files: string[] = []
+  for (const entry of entries) {
+    const path = join(root, entry.name)
+    if (entry.isDirectory()) files.push(...await listFiles(path, depth - 1))
+    else if (entry.isFile()) files.push(path)
+  }
+  return files
+}
+
+/** Read one compressed DSH session and keep only summary metadata. */
+async function readDshSession(file: string): Promise<AgentSessionSummary | null> {
+  const info = await stat(file).catch(() => undefined)
+  if (info === undefined || info.size > 30 * 1024 * 1024) return null
+  const decompress = (zlib as unknown as { zstdDecompressSync?: (data: Buffer) => Buffer }).zstdDecompressSync
+  if (decompress === undefined) return null
+  let text: string
+  try {
+    text = decompress(await readFile(file)).toString('utf8')
+  } catch {
+    return null
+  }
+  let id = basename(dirname(file))
+  let cwd: string | null = null
+  let title = ''
+  let firstUser = ''
+  let lastAssistant = ''
+  let count = 0
+  for (const line of text.split('\n')) {
+    if (line.length === 0) continue
+    let record: unknown
+    try {
+      record = JSON.parse(line) as unknown
+    } catch {
+      continue
+    }
+    if (!isRecord(record)) continue
+    if (record.type === 'session') {
+      if (typeof record.id === 'string') id = record.id
+      if (typeof record.cwd === 'string') cwd = record.cwd
+    } else if (record.type === 'session/title' && isRecord(record.data)) {
+      if (typeof record.data.title === 'string') title = record.data.title
+    } else if (record.type === 'user/message' && isRecord(record.data)) {
+      count += 1
+      const textValue = messageText(record.data.content)
+      if (firstUser === '' && textValue !== '') firstUser = textValue
+    } else if (record.type === 'assistant/message' && isRecord(record.data) && isRecord(record.data.message)) {
+      count += 1
+      const textValue = messageText(record.data.message.content)
+      if (textValue !== '') lastAssistant = textValue
+    }
+  }
+  const summary = lastAssistant !== '' ? lastAssistant : firstUser
+  return {
+    id,
+    title: truncateText(title !== '' ? title : firstUser !== '' ? firstUser : id, 80),
+    workspace: cwd,
+    summary: summary === '' ? null : truncateText(summary, 220),
+    updatedAt: new Date(info.mtimeMs).toISOString(),
+    messageCount: count,
+  }
+}
+
+/** Detect DSH and read the newest sessions' summaries. */
+async function readDshAgent(): Promise<AgentInfo> {
+  const detected = existsSync(dshSessionsRoot)
+  const files = (await listFiles(dshSessionsRoot, 3)).filter((file) => file.endsWith('session.v4.jsonl.zstd'))
+  const dated = await Promise.all(files.map(async (file) => ({
+    file,
+    mtime: (await stat(file).catch(() => undefined))?.mtimeMs ?? 0,
+  })))
+  dated.sort((left, right) => right.mtime - left.mtime)
+  const sessions: AgentSessionSummary[] = []
+  for (const item of dated.slice(0, 60)) {
+    const session = await readDshSession(item.file).catch(() => null)
+    if (session !== null) sessions.push(session)
+  }
+  const note = detected
+    ? sessions.length === 0 ? '发现 DSH 会话目录，但没有可读的会话。' : null
+    : '未发现 DSH 会话目录。'
+  return { id: 'dsh', name: 'DeepSeek Harness', detected: detected || sessions.length > 0, sessions, note, source: dshSessionsRoot }
+}
+
+/** Detect Kimi and read its local title/context metadata. */
+async function readKimiAgent(): Promise<AgentInfo> {
+  const dir = kimiDirs.find((candidate) => existsSync(join(candidate, 'conversation-titles.json')))
+    ?? kimiDirs.find((candidate) => existsSync(candidate))
+    ?? null
+  if (dir === null) {
+    return { id: 'kimi', name: 'Kimi', detected: false, sessions: [], note: '未检测到 Kimi 本地数据目录。', source: null }
+  }
+  const titles = await readJson(join(dir, 'conversation-titles.json'))
+  const usage = await readJson(join(dir, 'conversation-context-usage.json'))
+  const sessions: AgentSessionSummary[] = []
+  if (isRecord(titles)) {
+    for (const [key, value] of Object.entries(titles)) {
+      if (typeof value !== 'string') continue
+      const id = key.slice(key.lastIndexOf(':') + 1)
+      const meta = isRecord(usage) && isRecord(usage[key]) ? usage[key] : undefined
+      const updatedAt = meta !== undefined && typeof meta.updatedAt === 'string' ? meta.updatedAt : null
+      sessions.push({
+        id,
+        title: truncateText(value, 80),
+        workspace: null,
+        summary: null,
+        updatedAt,
+        messageCount: 0,
+      })
+    }
+  }
+  sessions.sort((left, right) => (right.updatedAt ?? '').localeCompare(left.updatedAt ?? ''))
+  const note = sessions.length === 0
+    ? '检测到 Kimi，但本地没有可读的会话标题。'
+    : '本地只读取标题和更新时间；正文在 Kimi 应用内部或云端，0.4.0 不读取。'
+  return { id: 'kimi', name: 'Kimi', detected: true, sessions: sessions.slice(0, 60), note, source: dir }
+}
+
+/** Detect WorkBuddy. Its local folder currently holds telemetry, not transcripts. */
+async function readWorkbuddyAgent(): Promise<AgentInfo> {
+  const source = workbuddyDirs.find((candidate) => existsSync(candidate)) ?? null
+  const detected = source !== null
+  return {
+    id: 'workbuddy',
+    name: 'WorkBuddy',
+    detected,
+    sessions: [],
+    note: detected
+      ? '已检测到 WorkBuddy；当前版本未发现可读的本地会话库，0.4.0 只做检测。'
+      : '未检测到 WorkBuddy。',
+    source,
+  }
+}
+
+/** Scan the three local Agents, caching the result briefly. */
+async function scanAgents(): Promise<AgentsPayload> {
+  const now = Date.now()
+  if (agentsCache !== undefined && now - agentsCache.at < 30_000) return agentsCache.value
+  const agents = await Promise.all([
+    readDshAgent().catch((): AgentInfo => ({ id: 'dsh', name: 'DeepSeek Harness', detected: false, sessions: [], note: '扫描 DSH 会话失败。', source: null })),
+    readKimiAgent().catch((): AgentInfo => ({ id: 'kimi', name: 'Kimi', detected: false, sessions: [], note: '扫描 Kimi 数据失败。', source: null })),
+    readWorkbuddyAgent().catch((): AgentInfo => ({ id: 'workbuddy', name: 'WorkBuddy', detected: false, sessions: [], note: '扫描 WorkBuddy 失败。', source: null })),
+  ])
+  const value: AgentsPayload = { agents, scannedAt: new Date(now).toISOString() }
+  agentsCache = { at: now, value }
+  return value
 }
 
 /** Friendly default name for this machine, used only when no name is persisted. */
@@ -827,6 +1072,29 @@ export function apply(ctx: Context): void {
       res.end(req.method === 'HEAD' ? undefined : body)
     },
   }), 'device-interconnect: GET /api/device-interconnect/update')
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: AGENTS_PATH,
+    handler: async (req, res) => {
+      const rejection = ctx.connection.requestRejection(req)
+      if (rejection !== undefined) {
+        res.statusCode = rejection
+        res.end()
+        return
+      }
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.setHeader('allow', 'GET, HEAD')
+        res.statusCode = 405
+        res.end()
+        return
+      }
+      const body = JSON.stringify(await scanAgents())
+      res.setHeader('content-type', 'application/json; charset=utf-8')
+      res.setHeader('cache-control', 'no-store')
+      res.end(req.method === 'HEAD' ? undefined : body)
+    },
+  }), 'device-interconnect: GET /api/device-interconnect/agents')
 
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',

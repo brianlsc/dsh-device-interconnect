@@ -2,7 +2,7 @@
 
 左侧栏「设备互联」入口：本机设备码、已连接设备列表，通过 relay 同步同账号设备状态。
 
-当前版本：`0.3.2`。完整诊断（版本、状态目录、relay.json 路径、中继错误）直接显示在页面上。
+当前版本：`0.4.0`。完整诊断（版本、状态目录、relay.json 路径、中继错误）直接显示在页面上。
 
 ## 从 npm 安装（推荐）
 
@@ -68,6 +68,16 @@ github:brianlsc/dsh-device-interconnect#v0.3.2
 
 页面标题旁显示版本、中继状态；底部「诊断信息」显示状态目录、`relay.json` 路径与是否存在、错误原文。
 
+## Agent 会话（0.4.0）
+
+页面新增「Agent 会话」区块，只读本机数据：
+
+- **DeepSeek Harness**：读取 `~/.dsh/sessions/.../session.v4.jsonl.zstd`，显示标题、工作区、摘要、消息数和更新时间；
+- **Kimi**：读取本地 `conversation-titles.json` 的标题和更新时间；正文不读取；
+- **WorkBuddy**：只做检测；当前版本未发现可读的本地会话库。
+
+所有摘要只在本机页面显示，不上传 relay。跨设备会话索引、全文读取和任务编排在下一阶段。
+
 ## 本地示例数据
 
 `data/devices.json` 默认是空列表。未配置中继时，页面显示本地模式提示；想验证本地列表，可以把 `data/devices.example.json` 的内容复制到 `data/devices.json`。
@@ -98,4 +108,5 @@ pnpm build
 - relay 目前只做设备注册、目录和 presence；文件/会话能力还没接。
 - 没有 E2E 握手；`/peer` 是 token 认证 + TLS。
 - 页面只读，不写入设备数据。
+- 0.4.0 的 Agent 会话只在本机展示；Kimi/WorkBuddy 正文适配器尚未完成。
 - 目标 DSH `0.2.2-rc.5`（同版本最稳）。
