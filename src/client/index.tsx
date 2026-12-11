@@ -30,7 +30,7 @@ const UPDATE_PATH = '/api/device-interconnect/update'
 const AGENTS_PATH = '/api/device-interconnect/agents'
 
 /** Client build version shown next to the title. */
-const PLUGIN_VERSION = '0.4.0'
+const PLUGIN_VERSION = '0.4.1'
 
 const zh = {
   panel: '设备互联',

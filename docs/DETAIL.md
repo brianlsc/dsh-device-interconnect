@@ -38,7 +38,7 @@
 
 ## Agent 会话
 
-Host 本地发现 DeepSeek Harness、Kimi、WorkBuddy：DSH 解析压缩会话摘要，Kimi 读取本地标题，WorkBuddy 仅检测。摘要只在本机页面展示，不经过 relay。
+Host 本地发现 DeepSeek Harness、Kimi、WorkBuddy：DSH 解析压缩会话摘要，Kimi 读取本地标题，WorkBuddy 复制 `~/.workbuddy/workbuddy.db` 读索引并按 session id 解析 `projects/*.jsonl` 的近期摘要。摘要只在本机页面展示，不经过 relay。
 
 状态目录里的 `relay.json`、`relay-token.json`、`relay-identity.json`、`device.json` 含身份或密钥，不要提交或打包。0.3.1 起旧版插件 `data` 目录会自动迁移到状态目录。
 

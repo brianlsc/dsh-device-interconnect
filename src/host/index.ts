@@ -13,8 +13,8 @@
  */
 import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { chmod, copyFile, mkdir, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises'
-import { homedir, hostname, userInfo } from 'node:os'
+import { chmod, copyFile, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { homedir, hostname, tmpdir, userInfo } from 'node:os'
 import * as zlib from 'node:zlib'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -38,7 +38,7 @@ const AGENTS_PATH = '/api/device-interconnect/agents'
 const UPDATE_REPO = 'brianlsc/dsh-device-interconnect'
 
 /** Plugin version shown in the page diagnostics. */
-const PLUGIN_VERSION = '0.4.0'
+const PLUGIN_VERSION = '0.4.1'
 
 /** Package root, so local data stays next to the plugin the user edits. */
 const packageRoot = fileURLToPath(new URL('../', import.meta.url))
@@ -61,6 +61,9 @@ const identityFile = join(stateDir, 'relay-identity.json')
 const dshHome = process.env.DSH_HOME ?? join(homedir(), '.dsh')
 const dshSessionsRoot = join(dshHome, 'sessions')
 
+/** WorkBuddy's per-user root, containing its SQLite index and project JSONL. */
+const workbuddyHome = join(homedir(), '.workbuddy')
+
 /** Known Kimi desktop metadata directories, newest layouts first. */
 const kimiDirs = [
   join(homedir(), 'Library', 'Application Support', 'kimi-desktop', 'kimi-agent'),
@@ -79,6 +82,7 @@ const kimiDirs = [
 /** Known WorkBuddy data/application directories. */
 const workbuddyDirs = [
   '/Applications/WorkBuddy.app',
+  workbuddyHome,
   join(homedir(), 'Library', 'Application Support', 'WorkBuddy'),
   join(homedir(), 'Library', 'Application Support', 'com.tencent.workbuddy.mac'),
   ...(process.env.APPDATA === undefined ? [] : [
@@ -350,19 +354,208 @@ async function readKimiAgent(): Promise<AgentInfo> {
   return { id: 'kimi', name: 'Kimi', detected: true, sessions: sessions.slice(0, 60), note, source: dir }
 }
 
-/** Detect WorkBuddy. Its local folder currently holds telemetry, not transcripts. */
+/** Read only the tail of a potentially huge JSONL transcript. */
+async function readTail(file: string, maxBytes: number): Promise<string> {
+  const info = await stat(file)
+  if (info.size <= maxBytes) return readFile(file, 'utf8')
+  const handle = await open(file, 'r')
+  try {
+    const start = Math.max(0, info.size - maxBytes)
+    const buffer = Buffer.alloc(info.size - start)
+    await handle.read(buffer, 0, buffer.length, start)
+    const text = buffer.toString('utf8')
+    const firstBreak = text.indexOf('\n')
+    return firstBreak < 0 ? '' : text.slice(firstBreak + 1)
+  } finally {
+    await handle.close()
+  }
+}
+
+/** Convert WorkBuddy's epoch-millisecond timestamps into ISO strings. */
+function workbuddyTime(value: unknown): string | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return new Date(value).toISOString()
+  if (typeof value === 'string' && /^\d+$/.test(value)) return new Date(Number(value)).toISOString()
+  return typeof value === 'string' ? value : null
+}
+
+/** Parse both WorkBuddy's older message records and newer ACP sessionUpdate events. */
+function parseWorkbuddyTranscript(text: string): { readonly title: string; readonly summary: string; readonly messages: number } {
+  let aiTitle = ''
+  let firstUser = ''
+  let lastUser = ''
+  let lastAgent = ''
+  let messages = 0
+  for (const line of text.split('\n')) {
+    if (line.length === 0) continue
+    let record: unknown
+    try {
+      record = JSON.parse(line) as unknown
+    } catch {
+      continue
+    }
+    if (!isRecord(record)) continue
+    if (record.type === 'ai-title' && typeof record.title === 'string') {
+      aiTitle = record.title
+      continue
+    }
+    if (record.type === 'sessionUpdate' && isRecord(record.update)) {
+      const kind = record.update.sessionUpdate
+      const textValue = messageText(record.update.content)
+      if (kind === 'agent_message_chunk' && textValue !== '') lastAgent = `${lastAgent}${textValue}`.slice(-4000)
+      else if (kind === 'user_message_chunk' && textValue !== '') {
+        if (firstUser === '') firstUser = textValue
+        lastUser = textValue
+      }
+      continue
+    }
+    if (record.type === 'message' && typeof record.role === 'string') {
+      const textValue = messageText(record.content)
+      if (textValue === '') continue
+      if (record.role === 'user') {
+        messages += 1
+        if (firstUser === '') firstUser = textValue
+        lastUser = textValue
+      } else if (record.role === 'assistant' || record.role === 'agent') {
+        messages += 1
+        lastAgent = textValue
+      }
+    }
+  }
+  const summary = lastAgent !== '' ? lastAgent : lastUser !== '' ? lastUser : firstUser
+  return {
+    title: truncateText(aiTitle !== '' ? aiTitle : firstUser, 80),
+    summary: summary === '' ? '' : truncateText(summary, 220),
+    messages,
+  }
+}
+
+/** Minimal shape of the Node SQLite driver, loaded dynamically for older runtimes. */
+interface SqliteStatement {
+  all(): unknown[]
+}
+interface SqliteDatabase {
+  prepare(sql: string): SqliteStatement
+  close(): void
+}
+interface SqliteModule {
+  DatabaseSync: new (path: string, options?: { readOnly?: boolean }) => SqliteDatabase
+}
+
+/** Load `node:sqlite` when the running Node provides it. */
+async function loadSqlite(): Promise<SqliteModule | undefined> {
+  try {
+    const name = 'node:sqlite'
+    const module = await import(name) as unknown
+    if (isRecord(module) && typeof module.DatabaseSync === 'function') return module as unknown as SqliteModule
+  } catch {
+    return undefined
+  }
+  return undefined
+}
+
+/** One row from WorkBuddy's session index. */
+interface WorkbuddyRow {
+  readonly id: string
+  readonly cwd: string | null
+  readonly title: string | null
+  readonly updatedAt: string | null
+}
+
+/** Read session index rows from a copied WorkBuddy database. */
+async function readWorkbuddyRows(): Promise<readonly WorkbuddyRow[]> {
+  const sqlite = await loadSqlite()
+  if (sqlite === undefined) return []
+  const temp = await mkdtemp(join(tmpdir(), 'dsh-wb-'))
+  try {
+    await copyFile(join(workbuddyHome, 'workbuddy.db'), join(temp, 'workbuddy.db'))
+    for (const suffix of ['-wal', '-shm']) {
+      await copyFile(join(workbuddyHome, `workbuddy.db${suffix}`), join(temp, `workbuddy.db${suffix}`)).catch(() => {})
+    }
+    const db = new sqlite.DatabaseSync(join(temp, 'workbuddy.db'), { readOnly: true })
+    try {
+      const rows = db.prepare(
+        'SELECT id, cwd, title, custom_title, last_activity_at FROM sessions WHERE deleted_at IS NULL ORDER BY last_activity_at DESC LIMIT 80',
+      ).all()
+      return rows.flatMap((raw): WorkbuddyRow[] => {
+        if (!isRecord(raw) || typeof raw.id !== 'string') return []
+        const title = typeof raw.custom_title === 'string' && raw.custom_title !== ''
+          ? raw.custom_title
+          : typeof raw.title === 'string' ? raw.title : null
+        return [{
+          id: raw.id,
+          cwd: typeof raw.cwd === 'string' ? raw.cwd : null,
+          title,
+          updatedAt: workbuddyTime(raw.last_activity_at),
+        }]
+      })
+    } finally {
+      db.close()
+    }
+  } catch {
+    return []
+  } finally {
+    await rm(temp, { recursive: true, force: true }).catch(() => {})
+  }
+}
+
+/** Find each WorkBuddy session's JSONL by session id, independent of cwd encoding. */
+async function workbuddyFiles(): Promise<ReadonlyMap<string, string>> {
+  const files = (await listFiles(join(workbuddyHome, 'projects'), 3)).filter((file) => file.endsWith('.jsonl'))
+  const map = new Map<string, string>()
+  for (const file of files) map.set(basename(file, '.jsonl'), file)
+  return map
+}
+
+/** Detect WorkBuddy and summarize its session index plus recent transcript tail. */
 async function readWorkbuddyAgent(): Promise<AgentInfo> {
   const source = workbuddyDirs.find((candidate) => existsSync(candidate)) ?? null
-  const detected = source !== null
+  if (source === null) {
+    return { id: 'workbuddy', name: 'WorkBuddy', detected: false, sessions: [], note: '未检测到 WorkBuddy。', source: null }
+  }
+  const files = await workbuddyFiles()
+  const rows = await readWorkbuddyRows()
+  const sessions: AgentSessionSummary[] = []
+  if (rows.length > 0) {
+    for (const row of rows) {
+      const file = files.get(row.id)
+      const parsed = file === undefined ? undefined : parseWorkbuddyTranscript(await readTail(file, 500_000).catch(() => ''))
+      sessions.push({
+        id: row.id,
+        title: truncateText(row.title !== null && row.title !== '' ? row.title : parsed?.title !== undefined && parsed.title !== '' ? parsed.title : 'WorkBuddy 会话', 80),
+        workspace: row.cwd,
+        summary: parsed?.summary === undefined || parsed.summary === '' ? null : parsed.summary,
+        updatedAt: row.updatedAt,
+        messageCount: parsed?.messages ?? 0,
+      })
+    }
+  } else {
+    const dated = await Promise.all([...files.entries()].map(async ([id, file]) => ({
+      id,
+      file,
+      mtime: (await stat(file).catch(() => undefined))?.mtimeMs ?? 0,
+    })))
+    dated.sort((left, right) => right.mtime - left.mtime)
+    for (const item of dated.slice(0, 60)) {
+      const parsed = parseWorkbuddyTranscript(await readTail(item.file, 500_000).catch(() => ''))
+      sessions.push({
+        id: item.id,
+        title: parsed.title !== '' ? parsed.title : 'WorkBuddy 会话',
+        workspace: dirname(dirname(item.file)),
+        summary: parsed.summary === '' ? null : parsed.summary,
+        updatedAt: new Date(item.mtime).toISOString(),
+        messageCount: parsed.messages,
+      })
+    }
+  }
   return {
     id: 'workbuddy',
     name: 'WorkBuddy',
-    detected,
-    sessions: [],
-    note: detected
-      ? '已检测到 WorkBuddy；当前版本未发现可读的本地会话库，0.4.0 只做检测。'
-      : '未检测到 WorkBuddy。',
-    source,
+    detected: true,
+    sessions: sessions.slice(0, 60),
+    note: sessions.length === 0
+      ? '检测到 WorkBuddy，但没有读到会话索引。'
+      : '读取 WorkBuddy 本地 SQLite 索引和 JSONL 摘要；正文仍留在本机。',
+    source: join(workbuddyHome, 'workbuddy.db'),
   }
 }
 
