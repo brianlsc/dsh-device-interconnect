@@ -38,7 +38,7 @@ const AGENTS_PATH = '/api/device-interconnect/agents'
 const UPDATE_REPO = 'brianlsc/dsh-device-interconnect'
 
 /** Plugin version shown in the page diagnostics. */
-const PLUGIN_VERSION = '0.4.1'
+const PLUGIN_VERSION = '0.4.2'
 
 /** Package root, so local data stays next to the plugin the user edits. */
 const packageRoot = fileURLToPath(new URL('../', import.meta.url))
@@ -77,6 +77,13 @@ const kimiDirs = [
     join(process.env.LOCALAPPDATA, 'kimi-desktop', 'kimi-agent'),
     join(process.env.LOCALAPPDATA, 'Kimi'),
   ]),
+]
+
+/** Kimi's SQLite index root, which points at each session's wire.jsonl. */
+const kimiDaimonDirs = [
+  join(homedir(), 'Library', 'Application Support', 'kimi-desktop', 'daimon-share', 'daimon'),
+  ...(process.env.APPDATA === undefined ? [] : [join(process.env.APPDATA, 'kimi-desktop', 'daimon-share', 'daimon')]),
+  ...(process.env.LOCALAPPDATA === undefined ? [] : [join(process.env.LOCALAPPDATA, 'kimi-desktop', 'daimon-share', 'daimon')]),
 ]
 
 /** Known WorkBuddy data/application directories. */
@@ -247,15 +254,36 @@ async function listFiles(root: string, depth: number): Promise<string[]> {
   return files
 }
 
+/** Decompress a zstd file made of concatenated frames (DSH appends frames). */
+function decompressDshZstd(data: Buffer): Buffer {
+  const decompress = (zlib as unknown as { zstdDecompressSync?: (value: Buffer) => Buffer }).zstdDecompressSync
+  if (decompress === undefined) throw new Error('zstd is not available')
+  const magic = Buffer.from([0x28, 0xb5, 0x2f, 0xfd])
+  const offsets: number[] = []
+  let offset = 0
+  while (offset < data.length) {
+    const found = data.indexOf(magic, offset)
+    if (found < 0) break
+    offsets.push(found)
+    offset = found + magic.length
+  }
+  if (offsets.length <= 1) return decompress(data)
+  const frames: Buffer[] = []
+  for (let index = 0; index < offsets.length; index += 1) {
+    const start = offsets[index] ?? 0
+    const end = offsets[index + 1] ?? data.length
+    frames.push(decompress(data.subarray(start, end)))
+  }
+  return Buffer.concat(frames)
+}
+
 /** Read one compressed DSH session and keep only summary metadata. */
 async function readDshSession(file: string): Promise<AgentSessionSummary | null> {
   const info = await stat(file).catch(() => undefined)
   if (info === undefined || info.size > 30 * 1024 * 1024) return null
-  const decompress = (zlib as unknown as { zstdDecompressSync?: (data: Buffer) => Buffer }).zstdDecompressSync
-  if (decompress === undefined) return null
   let text: string
   try {
-    text = decompress(await readFile(file)).toString('utf8')
+    text = decompressDshZstd(await readFile(file)).toString('utf8')
   } catch {
     return null
   }
@@ -320,13 +348,85 @@ async function readDshAgent(): Promise<AgentInfo> {
   return { id: 'dsh', name: 'DeepSeek Harness', detected: detected || sessions.length > 0, sessions, note, source: dshSessionsRoot }
 }
 
-/** Detect Kimi and read its local title/context metadata. */
+/** One row from Kimi's conversations index. */
+interface KimiRow {
+  readonly id: string
+  readonly title: string | null
+  readonly firstUser: string | null
+  readonly firstAssistant: string | null
+  readonly workspace: string | null
+  readonly updatedAt: string | null
+}
+
+/** Read Kimi's conversations SQLite index from a temporary copy. */
+async function readKimiRows(): Promise<readonly KimiRow[]> {
+  const root = kimiDaimonDirs.find((candidate) => existsSync(join(candidate, 'agents', 'main', 'sessions', 'hosted-logical', 'conversations.sqlite')))
+  if (root === undefined) return []
+  const sqlite = await loadSqlite()
+  if (sqlite === undefined) return []
+  const source = join(root, 'agents', 'main', 'sessions', 'hosted-logical', 'conversations.sqlite')
+  const temp = await mkdtemp(join(tmpdir(), 'dsh-kimi-'))
+  try {
+    await copyFile(source, join(temp, 'conversations.sqlite'))
+    for (const suffix of ['-wal', '-shm']) {
+      await copyFile(`${source}${suffix}`, join(temp, `conversations.sqlite${suffix}`)).catch(() => {})
+    }
+    const db = new sqlite.DatabaseSync(join(temp, 'conversations.sqlite'), { readOnly: true })
+    try {
+      const rows = db.prepare(
+        'SELECT conversation_id, title, first_user_text, first_assistant_text, workspace_path, updated_at_ms FROM conversations ORDER BY updated_at_ms DESC LIMIT 80',
+      ).all()
+      return rows.flatMap((raw): KimiRow[] => {
+        if (!isRecord(raw) || typeof raw.conversation_id !== 'string') return []
+        return [{
+          id: raw.conversation_id,
+          title: typeof raw.title === 'string' ? raw.title : null,
+          firstUser: typeof raw.first_user_text === 'string' ? raw.first_user_text : null,
+          firstAssistant: typeof raw.first_assistant_text === 'string' ? raw.first_assistant_text : null,
+          workspace: typeof raw.workspace_path === 'string' ? raw.workspace_path : null,
+          updatedAt: epochTime(raw.updated_at_ms),
+        }]
+      })
+    } finally {
+      db.close()
+    }
+  } catch {
+    return []
+  } finally {
+    await rm(temp, { recursive: true, force: true }).catch(() => {})
+  }
+}
+
+/** Detect Kimi and read its SQLite index, falling back to legacy title metadata. */
 async function readKimiAgent(): Promise<AgentInfo> {
+  const rows = await readKimiRows()
+  const root = kimiDaimonDirs.find((candidate) => existsSync(join(candidate, 'agents', 'main', 'sessions', 'hosted-logical', 'conversations.sqlite')))
+  if (rows.length > 0) {
+    const sessions: AgentSessionSummary[] = rows.map((row) => {
+      const summary = row.firstAssistant !== null && row.firstAssistant !== '' ? row.firstAssistant : row.firstUser
+      return {
+        id: row.id,
+        title: truncateText(row.title !== null && row.title !== '' ? row.title : summary ?? row.id, 80),
+        workspace: row.workspace,
+        summary: summary === null || summary === '' ? null : truncateText(summary, 220),
+        updatedAt: row.updatedAt,
+        messageCount: 0,
+      }
+    })
+    return {
+      id: 'kimi',
+      name: 'Kimi',
+      detected: true,
+      sessions: sessions.slice(0, 60),
+      note: '读取 Kimi 本地 conversations.sqlite 的标题与首条/末条摘要；wire.jsonl 正文未展示。',
+      source: root === undefined ? null : join(root, 'agents', 'main', 'sessions', 'hosted-logical', 'conversations.sqlite'),
+    }
+  }
   const dir = kimiDirs.find((candidate) => existsSync(join(candidate, 'conversation-titles.json')))
     ?? kimiDirs.find((candidate) => existsSync(candidate))
     ?? null
   if (dir === null) {
-    return { id: 'kimi', name: 'Kimi', detected: false, sessions: [], note: '未检测到 Kimi 本地数据目录。', source: null }
+    return { id: 'kimi', name: 'Kimi', detected: root !== undefined, sessions: [], note: root === undefined ? '未检测到 Kimi 本地数据目录。' : '检测到 Kimi 索引，但无法读取会话表。', source: root === undefined ? null : dir }
   }
   const titles = await readJson(join(dir, 'conversation-titles.json'))
   const usage = await readJson(join(dir, 'conversation-context-usage.json'))
@@ -337,21 +437,18 @@ async function readKimiAgent(): Promise<AgentInfo> {
       const id = key.slice(key.lastIndexOf(':') + 1)
       const meta = isRecord(usage) && isRecord(usage[key]) ? usage[key] : undefined
       const updatedAt = meta !== undefined && typeof meta.updatedAt === 'string' ? meta.updatedAt : null
-      sessions.push({
-        id,
-        title: truncateText(value, 80),
-        workspace: null,
-        summary: null,
-        updatedAt,
-        messageCount: 0,
-      })
+      sessions.push({ id, title: truncateText(value, 80), workspace: null, summary: null, updatedAt, messageCount: 0 })
     }
   }
   sessions.sort((left, right) => (right.updatedAt ?? '').localeCompare(left.updatedAt ?? ''))
-  const note = sessions.length === 0
-    ? '检测到 Kimi，但本地没有可读的会话标题。'
-    : '本地只读取标题和更新时间；正文在 Kimi 应用内部或云端，0.4.0 不读取。'
-  return { id: 'kimi', name: 'Kimi', detected: true, sessions: sessions.slice(0, 60), note, source: dir }
+  return {
+    id: 'kimi',
+    name: 'Kimi',
+    detected: true,
+    sessions: sessions.slice(0, 60),
+    note: sessions.length === 0 ? '检测到 Kimi，但本地没有可读的会话标题。' : '读取 Kimi 旧版标题元数据；正文未读取。',
+    source: dir,
+  }
 }
 
 /** Read only the tail of a potentially huge JSONL transcript. */
@@ -372,7 +469,7 @@ async function readTail(file: string, maxBytes: number): Promise<string> {
 }
 
 /** Convert WorkBuddy's epoch-millisecond timestamps into ISO strings. */
-function workbuddyTime(value: unknown): string | null {
+function epochTime(value: unknown): string | null {
   if (typeof value === 'number' && Number.isFinite(value)) return new Date(value).toISOString()
   if (typeof value === 'string' && /^\d+$/.test(value)) return new Date(Number(value)).toISOString()
   return typeof value === 'string' ? value : null
@@ -485,7 +582,7 @@ async function readWorkbuddyRows(): Promise<readonly WorkbuddyRow[]> {
           id: raw.id,
           cwd: typeof raw.cwd === 'string' ? raw.cwd : null,
           title,
-          updatedAt: workbuddyTime(raw.last_activity_at),
+          updatedAt: epochTime(raw.last_activity_at),
         }]
       })
     } finally {
